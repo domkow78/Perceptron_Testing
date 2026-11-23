@@ -1,19 +1,23 @@
-import { mlpInit, mlpStep, mlpPredict } from "./api.js";
+import { mlpInit, mlpStep, mlpActivations } from "./api.js";
 import { clearCanvas, drawLineChart, decisionFieldColor } from "./canvas-utils.js";
+import { renderNetworkDiagram } from "./network-diagram.js";
 import { buildTrack } from "./sim/track.js";
 import { createCar, stepCar, checkCrash, resetCar, CAR_RADIUS } from "./sim/car.js";
-import { computeLidar, RAY_COUNT } from "./sim/lidar.js";
+import { computeLidar, RAY_COUNT, RAY_MAX_RANGE, RAY_SPREAD } from "./sim/lidar.js";
 
 const SAMPLE_CAP = 3000;
 const RECORD_INTERVAL_MS = 80;
 const PREDICT_THROTTLE_MS = 200;
 const DEAD_ZONE = [0.4, 0.6];
 const MAX_DT = 0.05;
+const HIDDEN_SIZE_MAX = 24;
 
 const trackCanvas = document.getElementById("track-canvas");
 const trackCtx = trackCanvas.getContext("2d");
 const cameraCanvas = document.getElementById("camera-strip");
 const cameraCtx = cameraCanvas.getContext("2d");
+const networkVizCanvas = document.getElementById("network-viz");
+const networkVizCtx = networkVizCanvas.getContext("2d");
 const lossCanvas = document.getElementById("loss-chart");
 const lossCtx = lossCanvas.getContext("2d");
 const accuracyCanvas = document.getElementById("accuracy-chart");
@@ -28,6 +32,7 @@ const lrInput = document.getElementById("learning-rate");
 const lrValue = document.getElementById("learning-rate-value");
 const epochsPerRunInput = document.getElementById("epochs-per-run");
 const btnTrain = document.getElementById("btn-train-sim");
+const btnExportWeights = document.getElementById("btn-export-weights");
 const btnResetCar = document.getElementById("btn-reset-car");
 const btnClearLog = document.getElementById("btn-clear-log");
 const trainingLog = document.getElementById("training-log");
@@ -60,6 +65,7 @@ const state = {
   samples: { points: [], labels: [] },
   crashCount: 0,
   lastPrediction: 0.5,
+  lastActivations: null,
   predictRequestId: 0,
   predictInFlight: false,
   lastPredictTime: 0,
@@ -141,6 +147,14 @@ function drawCameraStrip() {
   });
 }
 
+function drawNetworkViz() {
+  if (!state.weights) {
+    clearCanvas(networkVizCtx, networkVizCanvas);
+    return;
+  }
+  renderNetworkDiagram(networkVizCtx, networkVizCanvas, state.architecture, state.weights, state.lastActivations);
+}
+
 function render() {
   clearCanvas(trackCtx, trackCanvas);
   drawWalls(track.outerWalls);
@@ -148,6 +162,7 @@ function render() {
   drawLidar();
   drawCar();
   drawCameraStrip();
+  drawNetworkViz();
 
   const maxLoss = Math.max(0.2, ...(state.lossHistory.length ? state.lossHistory : [0]));
   drawLineChart(lossCtx, lossCanvas, state.lossHistory, { color: "#f76b4f", min: 0, max: maxLoss });
@@ -188,20 +203,22 @@ function recordSample() {
   }
 }
 
-function requestPrediction() {
+function requestActivations() {
   state.predictInFlight = true;
   state.lastPredictTime = performance.now();
   const myId = ++state.predictRequestId;
   const point = state.lidar.normalized.slice();
-  mlpPredict({
+  mlpActivations({
     architecture: state.architecture,
     hiddenActivation: state.hiddenActivation,
     weights: state.weights,
     biases: state.biases,
-    points: [point],
+    point,
   })
-    .then(({ outputs }) => {
-      if (myId === state.predictRequestId) state.lastPrediction = outputs[0];
+    .then(({ layers }) => {
+      if (myId !== state.predictRequestId) return;
+      state.lastActivations = layers;
+      state.lastPrediction = layers[layers.length - 1][0];
     })
     .catch((err) => appendLog(`Błąd predykcji: ${err.message}`, "log-line log-crash"))
     .finally(() => {
@@ -227,13 +244,8 @@ function physicsStep(dt, ts) {
     state.lastRecordTime = ts;
   }
 
-  if (
-    state.mode === "autonomous" &&
-    state.weights &&
-    !state.predictInFlight &&
-    ts - state.lastPredictTime >= PREDICT_THROTTLE_MS
-  ) {
-    requestPrediction();
+  if (state.weights && !state.predictInFlight && ts - state.lastPredictTime >= PREDICT_THROTTLE_MS) {
+    requestActivations();
   }
 }
 
@@ -247,12 +259,13 @@ function tick(ts) {
 }
 
 async function buildNetwork() {
-  const hiddenSize = Math.max(2, parseInt(hiddenSizeInput.value, 10) || 12);
+  const hiddenSize = Math.min(HIDDEN_SIZE_MAX, Math.max(2, parseInt(hiddenSizeInput.value, 10) || 12));
   state.architecture = [RAY_COUNT, hiddenSize, 1];
   state.hiddenActivation = activationSelect.value;
   const net = await mlpInit({ architecture: state.architecture, hiddenActivation: state.hiddenActivation });
   state.weights = net.weights;
   state.biases = net.biases;
+  state.lastActivations = null;
   state.epoch = 0;
   state.lossHistory = [];
   state.accuracyHistory = [];
@@ -300,6 +313,46 @@ async function trainRun() {
   btnBuild.disabled = false;
 }
 
+function rayAngleDeg(i) {
+  const offset = -RAY_SPREAD / 2 + (RAY_SPREAD * i) / (RAY_COUNT - 1);
+  return Math.round((offset * 180) / Math.PI);
+}
+
+function exportWeights() {
+  if (!state.weights) {
+    appendLog("Najpierw zbuduj sieć.", "log-line log-crash");
+    return;
+  }
+  const payload = {
+    architecture: state.architecture,
+    hidden_activation: state.hiddenActivation,
+    output_activation: "sigmoid",
+    weights: state.weights,
+    biases: state.biases,
+    input_normalization: {
+      formula: "wejście[i] = min(odczyt_cm, zasieg_cm) / zasieg_cm",
+      ray_count: RAY_COUNT,
+      ray_max_range_sim_units: RAY_MAX_RANGE,
+      ray_angles_deg: Array.from({ length: RAY_COUNT }, (_, i) => rayAngleDeg(i)),
+    },
+    output_decoding: {
+      meaning: "0 = skręt w lewo, 1 = skręt w prawo",
+      dead_zone: DEAD_ZONE,
+    },
+    exported_at: new Date().toISOString(),
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `siec-auto-rc-${state.architecture.join("-")}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  appendLog(`Wyeksportowano wagi sieci [${state.architecture.join(", ")}] do pliku JSON.`);
+}
+
 function setMode(mode) {
   state.mode = mode;
   state.heldKey = null;
@@ -335,6 +388,7 @@ lrInput.addEventListener("input", () => {
 });
 btnBuild.addEventListener("click", buildNetwork);
 btnTrain.addEventListener("click", trainRun);
+btnExportWeights.addEventListener("click", exportWeights);
 btnResetCar.addEventListener("click", () => {
   resetCar(state.car, track.start);
   appendLog("Zresetowano pozycję auta.");

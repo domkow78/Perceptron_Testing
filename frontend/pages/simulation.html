@@ -87,6 +87,109 @@
           wprost.
         </p>
       </details>
+
+      <details>
+        <summary>Dlaczego wejście i wyjście sieci to liczby 0–1?</summary>
+        <p>
+          <strong>Wejście (7 liczb):</strong> każdy odczyt lidaru to surowa
+          odległość do ściany w jednostkach świata, od 0 (styka się ze
+          ścianą) do maksymalnego zasięgu czujnika <code>RAY_MAX_RANGE = 220</code>
+          (nic nie wykryto w zasięgu). Sieć dostaje te odległości
+          znormalizowane: <code>wejście = odległość / 220</code>, więc zawsze
+          ląduje dokładnie w [0,1] — 0 = ściana tuż przy czujniku, 1 = czysto
+          przed nim. Normalizacja jest ważna, bo sieć uczy się wag w jednej,
+          stałej skali; gdybyś raz podał odległość w milimetrach a raz w
+          metrach, te same wagi dawałyby zupełnie inny wynik.
+        </p>
+        <p>
+          <strong>Wyjście (1 liczba):</strong> ostatni neuron <em>zawsze</em>
+          używa funkcji sigmoid — niezależnie od tego, jaką aktywację
+          wybierzesz dla warstwy ukrytej (tanh/sigmoid/ReLU dotyczy tylko
+          neuronów <em>ukrytych</em>). Sigmoid matematycznie ściska dowolną
+          liczbę do przedziału (0,1), więc wynik czyta się jak
+          "prawdopodobieństwo skrętu w prawo": blisko 0 → w lewo, blisko 1 →
+          w prawo, a próg 0.4–0.6 (strefa martwa) decyduje, kiedy jechać na
+          wprost zamiast skręcać przy niejednoznacznym wyniku.
+        </p>
+      </details>
+
+      <details>
+        <summary>Jak to przełożyć na prawdziwy mikrokontroler (Arduino/Raspberry Pi)?</summary>
+        <p>
+          Po wytrenowaniu sieci w przeglądarce (przyciski "Zbuduj sieć" +
+          "Trenuj N epok") masz dwie macierze wag i dwa wektory biasów —
+          dokładnie te liczby widoczne jako kolor/grubość linii na diagramie
+          obok kamery. Implementacja na mikrokontrolerze to tylko
+          "przepisanie" tych liczb i tego samego przejścia w przód (forward
+          pass), bez żadnego treningu na urządzeniu:
+        </p>
+        <ol>
+          <li>
+            <strong>Zamontuj 7 czujników odległości</strong> (np.
+            ultradźwiękowe HC-SR04 albo ToF VL53L0X) wachlarzowato z przodu
+            auta, pod tymi samymi kątami co w symulacji: równomiernie
+            rozłożone w 180° przed autem, czyli względem kierunku jazdy
+            <code>-90°, -60°, -30°, 0°, 30°, 60°, 90°</code>. Kolejność i
+            kąty muszą się zgadzać z tym, na czym trenowałeś — sieć nie wie,
+            który wejściowy numer "znaczy" który kierunek, po prostu nauczyła
+            się wag dla konkretnej kolejności.
+          </li>
+          <li>
+            <strong>Znormalizuj odczyty tak samo jak tutaj:</strong> ustal
+            maksymalny zasięg czujnika w centymetrach (np. 200 cm) jako swój
+            odpowiednik <code>RAY_MAX_RANGE</code>, przytnij surowy odczyt do
+            tego zakresu i podziel: <code>wejście[i] = min(odczyt_cm, ZASIEG_CM) / ZASIEG_CM</code>.
+          </li>
+          <li>
+            <strong>Pobierz wytrenowane wagi i biasy</strong> przyciskiem
+            <strong>"Eksportuj wagi (JSON)"</strong> w sekcji "Eksport" po
+            lewej — plik zawiera gotowe <code>weights</code>/<code>biases</code>
+            razem z kątami czujników i wzorem normalizacji, więc wystarczy
+            przepisać liczby z pól <code>weights[0]</code>/<code>biases[0]</code>
+            i <code>weights[1]</code>/<code>biases[1]</code> jako dwie tablice
+            <code>float</code> w kodzie mikrokontrolera: <code>W0[7][H]</code>,
+            <code>b0[H]</code> (warstwa ukryta) oraz <code>W1[H][1]</code>,
+            <code>b1[1]</code> (wyjście), gdzie <code>H</code> to liczba
+            neuronów ukrytych ustawiona w polu "Neurony w warstwie ukrytej".
+          </li>
+          <li>
+            <strong>Zaimplementuj forward pass</strong> — dokładnie to samo
+            co robi backend tej strony, tylko w C/C++ zamiast NumPy:
+            <pre><code>// 1) warstwa ukryta: suma ważona + aktywacja (tu: tanh)
+float hidden[H];
+for (int j = 0; j < H; j++) {
+  float z = b0[j];
+  for (int k = 0; k < 7; k++) z += wejscie[k] * W0[k][j];
+  hidden[j] = tanhf(z); // albo sigmoid/relu — ta sama, co wybrana w UI
+}
+
+// 2) warstwa wyjściowa: suma ważona + sigmoid (zawsze)
+float z_out = b1[0];
+for (int j = 0; j < H; j++) z_out += hidden[j] * W1[j][0];
+float wyjscie = 1.0f / (1.0f + expf(-z_out));
+
+// 3) decyzja o skręcie, ta sama strefa martwa co w symulacji
+if (wyjscie < 0.4f)      skrec_w_lewo();
+else if (wyjscie > 0.6f) skrec_w_prawo();
+else                     jedz_na_wprost();</code></pre>
+          </li>
+          <li>
+            <strong>Podłącz wynik do serwomechanizmu/silnika skrętu</strong> —
+            tu kończy się neurona sieć, a zaczyna zwykła elektronika: sygnał
+            PWM do serwa albo do sterownika silników, analogicznie do tego,
+            jak w symulacji <code>skrec_w_lewo()</code>/<code>skrec_w_prawo()</code>
+            zmieniały <code>heading</code> auta.
+          </li>
+        </ol>
+        <p>
+          Innymi słowy: cały "trudny" trening (backprop, strata, epoki)
+          zostaje w przeglądarce i dotyczy tylko znalezienia dobrych liczb
+          w <code>W0</code>/<code>b0</code>/<code>W1</code>/<code>b1</code>.
+          Mikrokontroler nie trenuje niczego — tylko bardzo szybko liczy ten
+          sam, krótki wzór (kilkadziesiąt mnożeń i dodawań), który normalny
+          Arduino Uno wykonuje w ułamku milisekundy.
+        </p>
+      </details>
     </section>
 
     <section class="panel" style="margin-bottom: 1.25rem;">
@@ -122,13 +225,14 @@
         <h2>Sieć</h2>
         <div class="field">
           <label for="hidden-size">Neurony w warstwie ukrytej</label>
-          <input type="number" id="hidden-size" min="2" max="64" value="12" />
+          <input type="number" id="hidden-size" min="2" max="24" value="12" />
         </div>
         <p class="info-box" style="margin: -0.4rem 0 0.9rem;">
           12 to dobry start przy 7 wejściach (odczyty lidaru) i 1 wyjściu.
-          Mniej niż ~6 — sieć może nie odróżnić wszystkich sytuacji; więcej
-          niż ~32 zwykle nic nie poprawia dla tak prostego zadania, tylko
-          wolniej liczy.
+          Mniej niż ~6 — sieć może nie odróżnić wszystkich sytuacji. Limit 24
+          (zamiast np. 64) nie jest przypadkowy — tyle neuronów mieści się
+          czytelnie na diagramie sieci obok kamery; dla tak prostego zadania
+          więcej i tak zwykle nic nie poprawia.
         </p>
         <div class="field">
           <label for="activation-select">Funkcja aktywacji (warstwa ukryta)</label>
@@ -167,12 +271,30 @@
           Potrzeba minimum ~20 próbek, ale realistycznie lepiej mieć
           150–300+ z obu kierunków skrętu.
         </p>
+
+        <h2>Eksport</h2>
+        <button id="btn-export-weights">Eksportuj wagi (JSON)</button>
+        <p class="info-box">
+          Pobiera plik <code>.json</code> z architekturą, wagami i biasami
+          bieżącej sieci oraz kątami czujników i wzorem normalizacji — to
+          wszystko, czego potrzeba, żeby przepisać forward pass na
+          mikrokontroler (patrz sekcja teorii wyżej "Jak to przełożyć na
+          prawdziwy mikrokontroler").
+        </p>
       </section>
 
       <section>
         <canvas id="track-canvas" width="880" height="460"></canvas>
-        <p class="info-box" style="margin: 0.6rem 0 0.3rem;">Kamera (pasek kolorów z lidaru)</p>
-        <canvas id="camera-strip" width="420" height="60"></canvas>
+        <div style="display: flex; gap: 1rem; align-items: flex-start; flex-wrap: wrap; margin-top: 0.6rem;">
+          <div style="flex: 0 0 420px;">
+            <p class="info-box" style="margin: 0 0 0.3rem;">Kamera (pasek kolorów z lidaru)</p>
+            <canvas id="camera-strip" width="420" height="60"></canvas>
+          </div>
+          <div style="flex: 1 1 400px;">
+            <p class="info-box" style="margin: 0 0 0.3rem;">Sieć na żywo: 7 odczytów lidaru → kierunek skrętu</p>
+            <canvas id="network-viz" width="420" height="220"></canvas>
+          </div>
+        </div>
       </section>
 
       <section class="panel">
