@@ -27,6 +27,7 @@ const btnModeManual = document.getElementById("btn-mode-manual");
 const btnModeAutonomous = document.getElementById("btn-mode-autonomous");
 const hiddenSizeInput = document.getElementById("hidden-size");
 const activationSelect = document.getElementById("activation-select");
+const steeringModeSelect = document.getElementById("steering-mode");
 const btnBuild = document.getElementById("btn-build-sim");
 const lrInput = document.getElementById("learning-rate");
 const lrValue = document.getElementById("learning-rate-value");
@@ -55,12 +56,14 @@ const state = {
   mode: "manual",
   architecture: [RAY_COUNT, 12, 1],
   hiddenActivation: activationSelect.value,
+  taskMode: steeringModeSelect.value,
   learningRate: parseFloat(lrInput.value),
   weights: null,
   biases: null,
   car: createCar(track.start),
   lidar: { distances: [], normalized: [], angles: [] },
   heldKey: null,
+  manualSteer: 0,
   lastRecordTime: 0,
   samples: { points: [], labels: [] },
   crashCount: 0,
@@ -182,11 +185,21 @@ function render() {
   }
 }
 
-function resolveSteerSign() {
+function resolveSteerSign(dt) {
   if (state.mode === "manual") {
+    if (state.taskMode === "regression") {
+      const target = state.heldKey === "left" ? -1 : state.heldKey === "right" ? 1 : 0;
+      const step = Math.max(-1, Math.min(1, dt * 3.0));
+      state.manualSteer += Math.max(-step, Math.min(step, target - state.manualSteer));
+      if (Math.abs(state.manualSteer) < 0.02) state.manualSteer = 0;
+      return state.manualSteer;
+    }
     if (state.heldKey === "left") return -1;
     if (state.heldKey === "right") return 1;
     return 0;
+  }
+  if (state.taskMode === "regression") {
+    return Math.max(-1, Math.min(1, state.lastPrediction));
   }
   const p = state.lastPrediction;
   if (p < DEAD_ZONE[0]) return -1;
@@ -196,7 +209,12 @@ function resolveSteerSign() {
 
 function recordSample() {
   state.samples.points.push(state.lidar.normalized.slice());
-  state.samples.labels.push(state.heldKey === "right" ? 1 : 0);
+  if (state.taskMode === "regression") {
+    const label = state.heldKey === "left" ? -1 : state.heldKey === "right" ? 1 : 0;
+    state.samples.labels.push(label);
+  } else {
+    state.samples.labels.push(state.heldKey === "right" ? 1 : 0);
+  }
   if (state.samples.points.length > SAMPLE_CAP) {
     state.samples.points.shift();
     state.samples.labels.shift();
@@ -214,6 +232,7 @@ function requestActivations() {
     weights: state.weights,
     biases: state.biases,
     point,
+    taskMode: state.taskMode,
   })
     .then(({ layers }) => {
       if (myId !== state.predictRequestId) return;
@@ -227,7 +246,7 @@ function requestActivations() {
 }
 
 function physicsStep(dt, ts) {
-  const steerSign = resolveSteerSign();
+  const steerSign = resolveSteerSign(dt);
   stepCar(state.car, steerSign, dt);
   state.lidar = computeLidar(state.car, allWalls);
 
@@ -239,7 +258,10 @@ function physicsStep(dt, ts) {
     return;
   }
 
-  if (state.mode === "manual" && state.heldKey && ts - state.lastRecordTime >= RECORD_INTERVAL_MS) {
+  const shouldRecord = state.mode === "manual" && (
+    state.taskMode === "regression" || state.heldKey
+  );
+  if (shouldRecord && ts - state.lastRecordTime >= RECORD_INTERVAL_MS) {
     recordSample();
     state.lastRecordTime = ts;
   }
@@ -262,7 +284,11 @@ async function buildNetwork() {
   const hiddenSize = Math.min(HIDDEN_SIZE_MAX, Math.max(2, parseInt(hiddenSizeInput.value, 10) || 12));
   state.architecture = [RAY_COUNT, hiddenSize, 1];
   state.hiddenActivation = activationSelect.value;
-  const net = await mlpInit({ architecture: state.architecture, hiddenActivation: state.hiddenActivation });
+  const net = await mlpInit({
+    architecture: state.architecture,
+    hiddenActivation: state.hiddenActivation,
+    taskMode: state.taskMode,
+  });
   state.weights = net.weights;
   state.biases = net.biases;
   state.lastActivations = null;
@@ -281,6 +307,7 @@ async function doStep() {
     biases: state.biases,
     dataset: { points: state.samples.points, labels: state.samples.labels },
     learningRate: state.learningRate,
+    taskMode: state.taskMode,
   });
   state.weights = result.weights;
   state.biases = result.biases;
@@ -297,21 +324,91 @@ async function trainRun() {
     appendLog("Najpierw zbuduj sieć.", "log-line log-crash");
     return;
   }
-  if (state.samples.points.length < 20) {
-    appendLog('Za mało nagranych próbek (min. 20) — pojeźdź manualnie trzymając strzałki.', "log-line log-crash");
+  if (state.mode === "manual") {
+    appendLog("Przełącz na tryb autonomiczny, aby trenować.", "log-line log-crash");
     return;
   }
   const epochs = Math.max(1, parseInt(epochsPerRunInput.value, 10) || 1);
   state.trainingLoop = true;
   btnTrain.disabled = true;
-  btnBuild.disabled = true;
-  for (let i = 0; i < epochs; i++) {
-    await doStep();
+  appendLog(`Rozpoczęto trening: ${epochs} epok...`);
+  try {
+    for (let i = 0; i < epochs && state.trainingLoop; i++) {
+      const result = await doStep();
+      if (!result) break;
+      if (state.epoch % 10 === 0) {
+        drawWalls(track.outerWalls);
+        drawWalls(track.innerWalls);
+        drawLidar();
+        drawCar();
+        drawCameraStrip();
+        drawNetworkViz();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+  } finally {
+    state.trainingLoop = false;
+    btnTrain.disabled = false;
   }
-  state.trainingLoop = false;
-  btnTrain.disabled = false;
-  btnBuild.disabled = false;
+  appendLog(`Zakończono trening (${state.epoch} epok łącznie).`);
 }
+
+function setMode(mode) {
+  state.mode = mode;
+  state.heldKey = null;
+  btnModeManual.classList.toggle("active", mode === "manual");
+  btnModeAutonomous.classList.toggle("active", mode === "autonomous");
+}
+
+btnModeManual.addEventListener("click", () => {
+  setMode("manual");
+  clearLog();
+});
+
+btnModeAutonomous.addEventListener("click", () => {
+  setMode("autonomous");
+  clearLog();
+});
+
+hiddenSizeInput.addEventListener("input", (e) => {
+  const value = Math.min(HIDDEN_SIZE_MAX, Math.max(2, parseInt(e.target.value, 10) || 12));
+  e.target.value = value;
+});
+
+lrInput.addEventListener("input", () => {
+  state.learningRate = parseFloat(lrInput.value);
+  lrValue.textContent = state.learningRate.toFixed(2);
+});
+
+activationSelect.addEventListener("change", () => {
+  state.hiddenActivation = activationSelect.value;
+});
+
+steeringModeSelect.addEventListener("change", () => {
+  state.taskMode = steeringModeSelect.value;
+  state.samples = { points: [], labels: [] };
+  state.weights = null;
+  state.biases = null;
+  state.lastActivations = null;
+  state.epoch = 0;
+  state.lossHistory = [];
+  state.accuracyHistory = [];
+  const modeName = state.taskMode === "regression" ? "analogowy" : "binarny";
+  appendLog(
+    `Zmieniono tryb sieci na: ${modeName}. Wyczyszczono nagrane próbki i sieć — ` +
+      `etykiety i wyjście sieci są inne w tym trybie. Pojeźdź od nowa, zbuduj sieć i trenuj.`,
+    "log-line log-crash",
+  );
+});
+
+btnBuild.addEventListener("click", async () => {
+  await buildNetwork();
+  clearLog();
+});
+
+btnTrain.addEventListener("click", async () => {
+  await trainRun();
+});
 
 function rayAngleDeg(i) {
   const offset = -RAY_SPREAD / 2 + (RAY_SPREAD * i) / (RAY_COUNT - 1);
@@ -320,13 +417,15 @@ function rayAngleDeg(i) {
 
 function exportWeights() {
   if (!state.weights) {
-    appendLog("Najpierw zbuduj sieć.", "log-line log-crash");
+    appendLog("Najpierw zbuduj i wytrenuj sieć.", "log-line log-crash");
     return;
   }
+  const isRegression = state.taskMode === "regression";
   const payload = {
     architecture: state.architecture,
     hidden_activation: state.hiddenActivation,
-    output_activation: "sigmoid",
+    task_mode: state.taskMode,
+    output_activation: isRegression ? "tanh" : "sigmoid",
     weights: state.weights,
     biases: state.biases,
     input_normalization: {
@@ -335,10 +434,9 @@ function exportWeights() {
       ray_max_range_sim_units: RAY_MAX_RANGE,
       ray_angles_deg: Array.from({ length: RAY_COUNT }, (_, i) => rayAngleDeg(i)),
     },
-    output_decoding: {
-      meaning: "0 = skręt w lewo, 1 = skręt w prawo",
-      dead_zone: DEAD_ZONE,
-    },
+    output_decoding: isRegression
+      ? { meaning: "wartość ciągła w [-1, 1]: -1 = pełny skręt w lewo, 0 = na wprost, 1 = pełny skręt w prawo" }
+      : { meaning: "0 = skręt w lewo, 1 = skręt w prawo", dead_zone: DEAD_ZONE },
     exported_at: new Date().toISOString(),
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -353,15 +451,14 @@ function exportWeights() {
   appendLog(`Wyeksportowano wagi sieci [${state.architecture.join(", ")}] do pliku JSON.`);
 }
 
-function setMode(mode) {
-  state.mode = mode;
-  state.heldKey = null;
-  btnModeManual.classList.toggle("active", mode === "manual");
-  btnModeAutonomous.classList.toggle("active", mode === "autonomous");
-}
+btnExportWeights.addEventListener("click", exportWeights);
 
-btnModeManual.addEventListener("click", () => setMode("manual"));
-btnModeAutonomous.addEventListener("click", () => setMode("autonomous"));
+btnResetCar.addEventListener("click", () => {
+  resetCar(state.car, track.start);
+  state.lidar = computeLidar(state.car, allWalls);
+});
+
+btnClearLog.addEventListener("click", clearLog);
 
 window.addEventListener("keydown", (event) => {
   if (state.mode !== "manual") return;
@@ -381,19 +478,6 @@ window.addEventListener("keyup", (event) => {
     state.heldKey = null;
   }
 });
-
-lrInput.addEventListener("input", () => {
-  state.learningRate = parseFloat(lrInput.value);
-  lrValue.textContent = state.learningRate.toFixed(2);
-});
-btnBuild.addEventListener("click", buildNetwork);
-btnTrain.addEventListener("click", trainRun);
-btnExportWeights.addEventListener("click", exportWeights);
-btnResetCar.addEventListener("click", () => {
-  resetCar(state.car, track.start);
-  appendLog("Zresetowano pozycję auta.");
-});
-btnClearLog.addEventListener("click", clearLog);
 
 clearLog();
 setMode("manual");

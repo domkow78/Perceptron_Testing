@@ -34,14 +34,20 @@ async function postJson(url, body) {
   return res.json();
 }
 
-export function mlpInit({ architecture, hiddenActivation, seed }) {
-  return postJson("/api/mlp/init", { architecture, hidden_activation: hiddenActivation, seed });
+export function mlpInit({ architecture, hiddenActivation, seed, taskMode = "classification" }) {
+  return postJson("/api/mlp/init", {
+    architecture,
+    hidden_activation: hiddenActivation,
+    task_mode: taskMode,
+    seed,
+  });
 }
 
-export function mlpStep({ architecture, hiddenActivation, weights, biases, dataset, learningRate }) {
+export function mlpStep({ architecture, hiddenActivation, weights, biases, dataset, learningRate, taskMode = "classification" }) {
   return postJson("/api/mlp/step", {
     architecture,
     hidden_activation: hiddenActivation,
+    task_mode: taskMode,
     weights,
     biases,
     dataset,
@@ -49,20 +55,22 @@ export function mlpStep({ architecture, hiddenActivation, weights, biases, datas
   });
 }
 
-export function mlpPredict({ architecture, hiddenActivation, weights, biases, points }) {
+export function mlpPredict({ architecture, hiddenActivation, weights, biases, points, taskMode = "classification" }) {
   return postJson("/api/mlp/predict", {
     architecture,
     hidden_activation: hiddenActivation,
+    task_mode: taskMode,
     weights,
     biases,
     points,
   });
 }
 
-export function mlpActivations({ architecture, hiddenActivation, weights, biases, point }) {
+export function mlpActivations({ architecture, hiddenActivation, weights, biases, point, taskMode = "classification" }) {
   return postJson("/api/mlp/activations", {
     architecture,
     hidden_activation: hiddenActivation,
+    task_mode: taskMode,
     weights,
     biases,
     point,

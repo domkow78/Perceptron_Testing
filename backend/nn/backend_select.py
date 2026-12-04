@@ -26,6 +26,7 @@ def build_mlp(
     biases=None,
     seed=None,
     backend: str | None = None,
+    task_mode: str = "classification",
 ):
     """Buduje sieć (świeżą albo z zapisanych wag) wybranym lub auto-dobranym
     backendem. Zwraca (siec, nazwa_backendu)."""
@@ -41,6 +42,7 @@ def build_mlp(
             {
                 "layer_sizes": layer_sizes,
                 "hidden_activation": hidden_activation,
+                "task_mode": task_mode,
                 "weights": weights,
                 "biases": biases,
             },
@@ -52,5 +54,6 @@ def build_mlp(
             hidden_activation=hidden_activation,
             learning_rate=learning_rate,
             seed=seed,
+            task_mode=task_mode,
         )
     return net, backend_name

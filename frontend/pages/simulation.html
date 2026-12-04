@@ -102,14 +102,60 @@
           metrach, te same wagi dawałyby zupełnie inny wynik.
         </p>
         <p>
-          <strong>Wyjście (1 liczba):</strong> ostatni neuron <em>zawsze</em>
-          używa funkcji sigmoid — niezależnie od tego, jaką aktywację
-          wybierzesz dla warstwy ukrytej (tanh/sigmoid/ReLU dotyczy tylko
-          neuronów <em>ukrytych</em>). Sigmoid matematycznie ściska dowolną
-          liczbę do przedziału (0,1), więc wynik czyta się jak
-          "prawdopodobieństwo skrętu w prawo": blisko 0 → w lewo, blisko 1 →
-          w prawo, a próg 0.4–0.6 (strefa martwa) decyduje, kiedy jechać na
-          wprost zamiast skręcać przy niejednoznacznym wyniku.
+          <strong>Wyjście (1 liczba):</strong> funkcja aktywacji ostatniego
+          neuronu zależy od wybranego niżej "Trybu sieci i sterowania" —
+          niezależnie od tego, jaką aktywację wybierzesz dla warstwy ukrytej
+          (tanh/sigmoid/ReLU dotyczy tylko neuronów <em>ukrytych</em>). W
+          trybie <strong>binarnym</strong> jest to sigmoid, ściskający dowolną
+          liczbę do przedziału (0,1), czytany jak "prawdopodobieństwo skrętu w
+          prawo" (próg 0.4–0.6 to strefa martwa = jazda na wprost). W trybie
+          <strong>analogowym</strong> jest to tanh, dający przedział (-1,1)
+          wprost odpowiadający sile skrętu. Zobacz sekcję niżej po
+          szczegóły różnic między trybami.
+        </p>
+      </details>
+
+      <details>
+        <summary>Tryb binarny vs analogowy — co się zmienia i kiedy trzeba przetrenować sieć od nowa?</summary>
+        <p>
+          <strong>Binarny (klasyfikacja):</strong> wyjście sieci to sigmoid
+          (0–1), strata to binarna entropia krzyżowa. Próbka jest nagrywana
+          <em>tylko</em> gdy trzymasz klawisz skrętu — etykieta to 0 (lewo)
+          albo 1 (prawo). Jazda na wprost (bez trzymanego klawisza) w ogóle
+          nie jest nagrywana. W trybie autonomicznym wynik sieci jest
+          progowany strefą martwą 0.4–0.6, więc auto może jechać tylko na
+          wprost / w lewo / w prawo — nic pomiędzy.
+        </p>
+        <p>
+          <strong>Analogowy (regresja):</strong> wyjście sieci to tanh
+          (-1 do 1), strata to błąd średniokwadratowy (MSE). Nagrywana jest
+          <em>każda</em> chwila jazdy manualnej, także jazda na wprost
+          (etykieta 0); trzymany klawisz płynnie dąży do -1 (pełne lewo) albo
+          +1 (pełne prawo) z ograniczoną prędkością zmiany — jak prawdziwa
+          kierownica — więc sieć uczy się też łagodnych, pośrednich skrętów,
+          a nie tylko "pełny skręt albo nic".
+        </p>
+        <p>
+          <strong>Co trzeba zmienić, żeby przetrenować sieć w innym trybie:</strong>
+          wybranie innej opcji z listy "Tryb sieci i sterowania" automatycznie
+          czyści nagrane próbki oraz aktualną sieć (wagi, historia strat/
+          dokładności) — bo etykiety i funkcja wyjścia są inne, więc stare
+          dane i wagi nie pasują do nowego trybu. Po przełączeniu: (1) pojeźdź
+          manualnie od nowa, żeby nagrać próbki zgodne z nowym trybem, (2)
+          kliknij "Zbuduj sieć" (nowe losowe wagi dopasowane do nowej funkcji
+          wyjścia), (3) kliknij "Trenuj N epok".
+        </p>
+        <p>
+          <strong>Czy zadziała trening na próbkach nagranych w trybie binarnym?</strong>
+          Nie — i to nie od razu widać, bo liczbowo trening "rusza" (strata w
+          regresji też będzie spadać, nic się nie wywali). Problem jest w
+          znaczeniu etykiet: w trybie binarnym jazda na wprost nigdy nie jest
+          nagrywana, a skręt w lewo dostaje etykietę 0 — czyli dokładnie taką
+          samą, jaką w trybie analogowym ma oznaczać "jedź na wprost". Siec
+          trenowana na takich przemieszanych danych nauczyłaby się, że
+          sytuacja wymagająca skrętu w lewo to to samo co jazda na wprost.
+          Dlatego zmiana trybu czyści próbki automatycznie, zamiast pozwolić
+          wytrenować się na niepasujących danych.
         </p>
       </details>
 
@@ -219,7 +265,14 @@ else                     jedz_na_wprost();</code></pre>
           <button id="btn-mode-manual" class="active">Manualny</button>
           <button id="btn-mode-autonomous">Autonomiczny</button>
         </div>
-        <p class="info-box">Sterowanie: strzałki ← → (albo A / D).</p>
+        <div class="field">
+          <label for="steering-mode">Tryb sieci i sterowania</label>
+          <select id="steering-mode">
+            <option value="classification">Binarne — lewo / prawo</option>
+            <option value="regression">Analogowe — pełny zakres skrętu [-1, 1]</option>
+          </select>
+        </div>
+        <p class="info-box">Sterowanie: strzałki ← → (albo A / D). W trybie analogowym sieć przewiduje ciągłą wartość skrętu: -1 lewo, 0 na wprost, 1 prawo.</p>
         <button id="btn-reset-car">Resetuj pozycję auta</button>
 
         <h2>Sieć</h2>

@@ -16,6 +16,7 @@ def _build_network(data: dict, with_learning_rate: bool = False):
     return build_mlp(
         layer_sizes=data["architecture"],
         hidden_activation=data.get("hidden_activation", "sigmoid"),
+        task_mode=data.get("task_mode", "classification"),
         weights=data["weights"],
         biases=data["biases"],
         backend=data.get("backend"),
@@ -29,6 +30,7 @@ def init_route():
     net, backend_name = build_mlp(
         layer_sizes=data["architecture"],
         hidden_activation=data.get("hidden_activation", "sigmoid"),
+        task_mode=data.get("task_mode", "classification"),
         seed=data.get("seed"),
         backend=data.get("backend"),
     )

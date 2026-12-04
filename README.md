@@ -85,3 +85,11 @@ pytest
    martwą wokół 0.5 w trybie autonomicznym, ale nie wyeliminowane; jakość
    wytrenowanego kierowcy zależy od jakości jazdy manualnej użytkownika
    (akceptowalne jako demo edukacyjne, nie produkcyjna robotyka).
+5. **Analogowe sterowanie i regresja skrętu** — dotychczasowa klasyfikacja
+   binarna pozostaje dostępna jako tryb domyślny i zachowuje istniejące
+   datasety oraz API. Nowy tryb `regression` dla MLP i `TorchMLP` używa
+   liniowego wyjścia ograniczonego funkcją `tanh`, straty MSE i ciągłej etykiety
+   $u \in [-1, 1]$: $-1$ oznacza pełny skręt w lewo, $0$ jazdę na wprost,
+   a $1$ pełny skręt w prawo. Tryb jest wybierany parametrem `task_mode`
+   przez API i UI symulacji, dzięki czemu ten sam 7-wejściowy lidar może
+   trenować oba rodzaje sterowania.

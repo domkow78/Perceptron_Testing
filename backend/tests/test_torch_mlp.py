@@ -44,3 +44,22 @@ def test_train_epoch_reduces_loss_on_separable_data():
     train(net, data["points"], data["labels"], epochs=100)
     after = net.evaluate(data["points"], data["labels"])["loss"]
     assert after < before
+
+
+def test_torch_regression_learns_continuous_output():
+    net = TorchMLP(
+        layer_sizes=[1, 8, 1], hidden_activation="tanh", learning_rate=0.1,
+        seed=3, task_mode="regression",
+    )
+    X = [[-1.0], [-0.5], [0.0], [0.5], [1.0]]
+    y = [-0.8, -0.4, 0.0, 0.4, 0.8]
+    before = net.evaluate(X, y)["loss"]
+    train(net, X, y, epochs=1000)
+    after = net.evaluate(X, y)["loss"]
+    assert after < before
+
+
+def test_torch_regression_serialization_roundtrip():
+    net = TorchMLP(layer_sizes=[7, 12, 1], task_mode="regression", seed=4)
+    restored = TorchMLP.from_dict(net.to_dict())
+    assert restored.task_mode == "regression"

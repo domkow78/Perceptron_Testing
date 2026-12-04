@@ -32,14 +32,18 @@ class TorchMLP:
         weights=None,
         biases=None,
         seed=None,
+        task_mode: str = "classification",
     ):
         if hidden_activation not in _TORCH_HIDDEN:
             raise ValueError(f"Nieznana funkcja aktywacji: {hidden_activation}")
+        if task_mode not in ("classification", "regression"):
+            raise ValueError("Nieznany tryb zadania: {}".format(task_mode))
 
         self.layer_sizes = list(layer_sizes)
         self.hidden_activation_name = hidden_activation
         self.hidden_fn = _TORCH_HIDDEN[hidden_activation]
         self.learning_rate = float(learning_rate)
+        self.task_mode = task_mode
 
         self.layers = nn.ModuleList(
             nn.Linear(n_in, n_out, dtype=torch.float64)
@@ -49,7 +53,6 @@ class TorchMLP:
         if weights is not None and biases is not None:
             with torch.no_grad():
                 for layer, w, b in zip(self.layers, weights, biases):
-                    # kontrakt JSON ma macierz (n_in, n_out), nn.Linear.weight ma (n_out, n_in)
                     layer.weight.copy_(torch.as_tensor(np.array(w, dtype=np.float64)).T)
                     layer.bias.copy_(torch.as_tensor(np.array(b, dtype=np.float64)))
         else:
@@ -69,7 +72,10 @@ class TorchMLP:
             a = x
             for i, layer in enumerate(self.layers):
                 z = layer(a)
-                fn = torch.sigmoid if i == last_index else self.hidden_fn
+                if i == last_index:
+                    fn = torch.tanh if self.task_mode == "regression" else torch.sigmoid
+                else:
+                    fn = self.hidden_fn
                 a = fn(z)
                 activations.append(a)
         return [a.numpy() for a in activations]
@@ -86,13 +92,21 @@ class TorchMLP:
         last_index = len(self.layers) - 1
         for i, layer in enumerate(self.layers):
             z = layer(a)
-            fn = torch.sigmoid if i == last_index else self.hidden_fn
+            if i == last_index:
+                fn = torch.tanh if self.task_mode == "regression" else torch.sigmoid
+            else:
+                fn = self.hidden_fn
             a = fn(z)
         output = a
 
-        eps = 1e-9
-        clipped = output.clamp(eps, 1 - eps)
-        loss = -(y_t * clipped.log() + (1 - y_t) * (1 - clipped).log()).mean()
+        if self.task_mode == "regression":
+            loss = torch.nn.functional.mse_loss(output, y_t)
+            metric = self._regression_score(output.detach().numpy(), y_t.numpy())
+        else:
+            eps = 1e-9
+            clipped = output.clamp(eps, 1 - eps)
+            loss = -(y_t * clipped.log() + (1 - y_t) * (1 - clipped).log()).mean()
+            metric = self._accuracy(output.detach().numpy(), y_t.numpy())
 
         for layer in self.layers:
             layer.weight.grad = None
@@ -104,14 +118,16 @@ class TorchMLP:
                 layer.weight -= self.learning_rate * layer.weight.grad
                 layer.bias -= self.learning_rate * layer.bias.grad
 
-        return {
-            "loss": float(loss.item()),
-            "accuracy": self._accuracy(output.detach().numpy(), y_t.numpy()),
-        }
+        return {"loss": float(loss.item()), "accuracy": float(metric)}
 
     def evaluate(self, X, y) -> dict:
         y_arr = np.asarray(y, dtype=np.float64).reshape(-1, 1)
         output = self.predict(X)
+        if self.task_mode == "regression":
+            return {
+                "loss": self._mean_squared_error(output, y_arr),
+                "accuracy": self._regression_score(output, y_arr),
+            }
         return {
             "loss": self._binary_cross_entropy(output, y_arr),
             "accuracy": self._accuracy(output, y_arr),
@@ -124,9 +140,18 @@ class TorchMLP:
         return float(np.mean(-(y * np.log(clipped) + (1 - y) * np.log(1 - clipped))))
 
     @staticmethod
+    def _mean_squared_error(output, y) -> float:
+        return float(np.mean((output - y) ** 2))
+
+    @staticmethod
     def _accuracy(output, y) -> float:
         predictions = (output >= 0.5).astype(float)
         return float(np.mean(predictions == y))
+
+    @staticmethod
+    def _regression_score(output, y) -> float:
+        mae = float(np.mean(np.abs(output - y)))
+        return float(np.clip(1.0 - mae / 2.0, 0.0, 1.0))
 
     def to_dict(self) -> dict:
         with torch.no_grad():
@@ -135,6 +160,7 @@ class TorchMLP:
         return {
             "layer_sizes": self.layer_sizes,
             "hidden_activation": self.hidden_activation_name,
+            "task_mode": self.task_mode,
             "weights": weights,
             "biases": biases,
         }
@@ -147,4 +173,5 @@ class TorchMLP:
             learning_rate=learning_rate,
             weights=data["weights"],
             biases=data["biases"],
+            task_mode=data.get("task_mode", "classification"),
         )
