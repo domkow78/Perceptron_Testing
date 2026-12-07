@@ -25,6 +25,11 @@ python app.py
 
 Otwórz `http://localhost:5000` w przeglądarce.
 
+## Wdrożenie produkcyjne
+
+Do postawienia aplikacji jako usługi Windows (Waitress + NSSM, dostępnej w
+sieci lokalnej) służy skrypt i instrukcja w [`deploy/README.md`](deploy/README.md).
+
 ## Testy
 
 ```powershell
